@@ -92,14 +92,14 @@ def dump_test_player_proto(pid):
                         log(f"[+] Exact Lua 5.1 TString @ {hex(tstr_addr)}")
         addr += mbi.RegionSize
 
-    # Шаг 2: ищем 16-байтный TValue (MSVC Lua 5.1 x86): [ptr (4 байта)] [pad (4 байта)] [tt=4 (4 байта)] [pad (4 байта)]
+    # Шаг 2: ищем 4-байтный указатель на TString (ts) ТОЛЬКО в куче (< 0x50000000, исключая luaicp.dll)
     for ts in tstrings:
         ptr_needle = struct.pack("<I", ts)
         a2 = 0x00010000
-        while a2 < 0x7FFFFFFF:
+        while a2 < 0x50000000:
             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
                 break
-            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04, 0x20, 0x40)):
+            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04)): # PAGE_READONLY или PAGE_READWRITE (куча!)
                 b2 = ctypes.create_string_buffer(mbi.RegionSize)
                 rd2 = ctypes.c_size_t(0)
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
@@ -109,50 +109,43 @@ def dump_test_player_proto(pid):
                         p2 = r2.find(ptr_needle, idx)
                         if p2 == -1:
                             break
-                        # Проверяем, что через 8 байт стоит тег типа LUA_TSTRING (04 00 00 00)
-                        if p2 + 12 <= len(r2) and r2[p2 + 8 : p2 + 12] == b"\x04\x00\x00\x00":
-                            k_addr = a2 + p2
-                            log(f"[FOUND_K_16B] TValue in Proto->k @ {hex(k_addr)}!")
-
-                            # В Proto->k строка " test_player context =..." — это 1-я или 2-я константа (индекс 0, 1 или 2, шаг 16 байт)
-                            # Ищем в памяти структуру Proto, у которой поле Proto->k указывает на начало этой таблицы!
-                            k_candidates = [struct.pack("<I", k_addr - i * 16) for i in range(4)]
-
-                            a3 = 0x00010000
-                            while a3 < 0x7FFFFFFF:
-                                if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a3), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
-                                    break
-                                if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04, 0x20, 0x40)):
-                                    b3 = ctypes.create_string_buffer(mbi.RegionSize)
-                                    rd3 = ctypes.c_size_t(0)
-                                    if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a3), b3, mbi.RegionSize, ctypes.byref(rd3)):
-                                        r3 = b3.raw[:rd3.value]
-                                        for kc in k_candidates:
-                                            p3 = r3.find(kc)
-                                            if p3 != -1 and p3 + 32 <= len(r3):
-                                                # В структуре Proto Lua 5.1 (x86):
-                                                # +0: TValue *k
-                                                # +4: Instruction *code
-                                                # +8: Proto **p
-                                                # +12: int *lineinfo
-                                                # +16: LocVar *locvars
-                                                # +20: TString **upvalues
-                                                # +24: TString *source
-                                                # +28: int sizeupvalues, +32: int sizek, +36: int sizecode
-                                                code_ptr, p_ptr, line_ptr, loc_ptr, up_ptr, src_ptr, sz_up, sz_k, sz_code = struct.unpack("<IIIIIIIII", r3[p3 : p3 + 36])
-                                                # Проверяем, что code_ptr похож на валидный указатель и sz_code в разумных пределах (200..1500 инструкций)
-                                                if 0x00100000 < code_ptr < 0x7FFFFFFF and 150 < sz_code < 2000:
-                                                    log(f"[FOUND_PROTO] Proto->k @ {hex(a3 + p3)} | code_ptr = {hex(code_ptr)} | sizek = {sz_k} | sizecode = {sz_code}")
-                                                    # Читаем первые 32 байта и последние 16 байт байткода test_player!
-                                                    bc_buf = ctypes.create_string_buffer(sz_code * 4)
-                                                    bc_rd = ctypes.c_size_t(0)
-                                                    if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(code_ptr), bc_buf, sz_code * 4, ctypes.byref(bc_rd)):
-                                                        bc_bytes = bc_buf.raw[:bc_rd.value]
-                                                        log("  HEAD (first 32 bytes): " + " ".join(f"{b:02X}" for b in bc_bytes[:32]))
-                                                        log("  TAIL (last 16 bytes):  " + " ".join(f"{b:02X}" for b in bc_bytes[-16:]))
-                                a3 += mbi.RegionSize
-
+                        k_elem_addr = a2 + p2
+                        # Выводим найденный элемент Proto->k и 32 байта вокруг него!
+                        log(f"[K_ELEM] Ptr to TString {hex(ts)} @ {hex(k_elem_addr)}: " +
+                            " ".join(f"{b:02X}" for b in r2[max(0, p2-8):min(len(r2), p2+24)]))
+                    
+                        # Ищем заголовок Proto, который ссылается на начало таблицы Proto->k (k_elem_addr - i*8 или k_elem_addr - i*16)
+                        k_starts = set()
+                        for step in (8, 12, 16):
+                            for i in range(5):
+                                k_starts.add(struct.pack("<I", k_elem_addr - i * step))
+                    
+                        a3 = 0x00010000
+                        while a3 < 0x50000000:
+                            if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a3), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
+                                break
+                            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04)):
+                                b3 = ctypes.create_string_buffer(mbi.RegionSize)
+                                rd3 = ctypes.c_size_t(0)
+                                if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a3), b3, mbi.RegionSize, ctypes.byref(rd3)):
+                                    r3 = b3.raw[:rd3.value]
+                                    for kc in k_starts:
+                                        p3 = r3.find(kc)
+                                        if p3 != -1 and p3 + 40 <= len(r3):
+                                            # +0: k, +4: code, +8: p, +12: lineinfo, +16: locvars, +20: upvalues, +24: source, +28: sizeupvalues, +32: sizek, +36: sizecode
+                                            k_p, code_p, p_p, line_p, loc_p, up_p, src_p, sz_up, sz_k, sz_code = struct.unpack("<IIIIIIIIII", r3[p3 : p3 + 40])
+                                            if 0x00100000 < code_p < 0x50000000 and 150 < sz_code < 2500 and 20 < sz_k < 200:
+                                                log(f"[FOUND_PROTO] Proto->k={hex(k_p)} | code_ptr={hex(code_p)} | sizek={sz_k} | sizecode={sz_code}")
+                                                bc_buf = ctypes.create_string_buffer(sz_code * 4)
+                                                bc_rd = ctypes.c_size_t(0)
+                                                if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(code_p), bc_buf, sz_code * 4, ctypes.byref(bc_rd)):
+                                                    bc_bytes = bc_buf.raw[:bc_rd.value]
+                                                    log("  HEAD (32B): " + " ".join(f"{b:02X}" for b in bc_bytes[:32]))
+                                                    log("  TAIL (16B): " + " ".join(f"{b:02X}" for b in bc_bytes[-16:]))
+                            a3 += mbi.RegionSize
+                        idx = p2 + 4
             a2 += mbi.RegionSize
+
 
 
 
