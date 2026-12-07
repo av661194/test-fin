@@ -86,12 +86,26 @@ def dump_test_player_proto(pid):
                 pos = raw.find(needle)
                 if pos != -1:
                     str_text_addr = addr + pos
-                    # Проверяем все стандартные размеры заголовков GCstr / TString в Lua 5.1 и LuaJIT (16, 20, 24 байта)
-                    for hdr_size in (16, 20, 24):
-                        candidate = str_text_addr - hdr_size
-                        if candidate % 4 == 0:
-                            str_objs.append(candidate)
-                            log(f"[+] Candidate GCstr (hdr={hdr_size}) @ {hex(candidate)}")
+                    # 1. Дампим 48 байт ДО текста строки, чтобы увидеть точный размер заголовка (ищем длину 0x1D = 29)
+                    hdr_dump = raw[max(0, pos - 48) : pos + 16]
+                    log(f"[STR_HDR] text @ {hex(str_text_addr)}: " + " ".join(f"{b:02X}" for b in hdr_dump))
+
+                # 2. Прямой поиск сигнатуры начала байткода test_player в LuaJIT:
+                # 29 02 01 00 = local dat = false (KPRI r2, false)
+                idx = 0
+                while True:
+                    p_bc = raw.find(b"\x29\x02\x01\x00", idx)
+                    if p_bc == -1:
+                        break
+                    # Проверяем, что перед инструкцией (в заголовке GCproto) numparams == 2 (байт -44 или -40 или -48 равен 0x02)
+                    # И сразу после 29 02 01 00 идет 36 03 (GGET r3, "wprintf") и 27 04 (KSTR r4, " test_player...")
+                    if p_bc + 16 < len(raw) and raw[p_bc + 4] == 0x36 and raw[p_bc + 8] == 0x27:
+                        bc_addr = addr + p_bc
+                        log(f"[EXACT_MATCH] test_player bytecode @ {hex(bc_addr)}!")
+                        log("  Header (-52..0): " + " ".join(f"{b:02X}" for b in raw[max(0, p_bc-52):p_bc]))
+                        log("  Code   (0..+64): " + " ".join(f"{b:02X}" for b in raw[p_bc:p_bc+64]))
+                    idx = p_bc + 4
+
         addr += mbi.RegionSize
 
     # Шаг 2: ищем ссылку на выровненный GCstr в таблице констант GCproto
