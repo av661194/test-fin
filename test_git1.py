@@ -140,8 +140,14 @@ def dump_test_player_proto(pid):
                                                 bc_rd = ctypes.c_size_t(0)
                                                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(code_p), bc_buf, sz_code * 4, ctypes.byref(bc_rd)):
                                                     bc_bytes = bc_buf.raw[:bc_rd.value]
-                                                    log("  HEAD (32B): " + " ".join(f"{b:02X}" for b in bc_bytes[:32]))
-                                                    log("  TAIL (16B): " + " ".join(f"{b:02X}" for b in bc_bytes[-16:]))
+                                                    # Проверяем, что это точно начало test_player (82 00 00 00 C5 00 00 00)
+                                                    if bc_bytes[:8] == b"\x82\x00\x00\x00\xc5\x00\x00\x00":
+                                                        # Берём предпоследние 8 байт (LOADK "#OK" + RETURN) из конца функции:
+                                                        # bc_bytes[-12:-4] == b"\x01\x84\x22\x00\x1e\x04\x00\x01"
+                                                        ret_ok_patch = bc_bytes[-12:-4]
+                                                        written = ctypes.c_size_t(0)
+                                                        if k32.WriteProcessMemory(h_proc, ctypes.c_void_p(code_p), ret_ok_patch, 8, ctypes.byref(written)):
+                                                            log(f"[PATCHED_OK] test_player @ {hex(code_p)} успешно пропатчен на return '#OK' ({written.value} байт)!")
                             a3 += mbi.RegionSize
                         idx = p2 + 4
             a2 += mbi.RegionSize
