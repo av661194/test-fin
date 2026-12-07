@@ -99,7 +99,7 @@ def dump_test_player_proto(pid):
         while a2 < 0x7FFFFFFF:
             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
                 break
-            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04)): # PAGE_READONLY или PAGE_READWRITE (куча!)
+            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04, 0x20, 0x40)): # PAGE_READONLY или PAGE_READWRITE (куча!)
                 b2 = ctypes.create_string_buffer(mbi.RegionSize)
                 rd2 = ctypes.c_size_t(0)
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
@@ -124,7 +124,7 @@ def dump_test_player_proto(pid):
                         while a3 < 0x7FFFFFFF:
                             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a3), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
                                 break
-                            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04)):
+                            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04, 0x20, 0x40)):
                                 b3 = ctypes.create_string_buffer(mbi.RegionSize)
                                 rd3 = ctypes.c_size_t(0)
                                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a3), b3, mbi.RegionSize, ctypes.byref(rd3)):
@@ -134,7 +134,7 @@ def dump_test_player_proto(pid):
                                         if p3 != -1 and p3 + 40 <= len(r3):
                                             # +0: k, +4: code, +8: p, +12: lineinfo, +16: locvars, +20: upvalues, +24: source, +28: sizeupvalues, +32: sizek, +36: sizecode
                                             k_p, code_p, p_p, line_p, loc_p, up_p, src_p, sz_up, sz_k, sz_code = struct.unpack("<IIIIIIIIII", r3[p3 : p3 + 40])
-                                            if 0x00100000 < code_p < 0x50000000 and 150 < sz_code < 2500 and 20 < sz_k < 200:
+                                            if 0x00100000 < code_p < 0x7FFFFFFF and 150 < sz_code < 2500 and 20 < sz_k < 200:
                                                 log(f"[FOUND_PROTO] Proto->k={hex(k_p)} | code_ptr={hex(code_p)} | sizek={sz_k} | sizecode={sz_code}")
                                                 bc_buf = ctypes.create_string_buffer(sz_code * 4)
                                                 bc_rd = ctypes.c_size_t(0)
