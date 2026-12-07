@@ -96,7 +96,7 @@ def dump_test_player_proto(pid):
     for ts in tstrings:
         ptr_needle = struct.pack("<I", ts)
         a2 = 0x00010000
-        while a2 < 0x50000000:
+        while a2 < 0x7FFFFFFF:
             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
                 break
             if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04)): # PAGE_READONLY или PAGE_READWRITE (куча!)
@@ -121,7 +121,7 @@ def dump_test_player_proto(pid):
                                 k_starts.add(struct.pack("<I", k_elem_addr - i * step))
                     
                         a3 = 0x00010000
-                        while a3 < 0x50000000:
+                        while a3 < 0x7FFFFFFF:
                             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a3), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
                                 break
                             if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04)):
@@ -165,20 +165,16 @@ def dump_test_player_proto(pid):
 
 if __name__ == "__main__":
     with open(LOG_FILE, "w", encoding="utf-8") as f:
-        f.write("=== Дамп test_player (ожидание) ===\n")
-
-    log("[*] Запусти этот EXE, затем в игре нажми 'Загрузить' на limansk.sav...")
+        f.write("=== Авто-патчер test_player (работает в фоне) ===\n")
+    log("[*] Запусти этот EXE, затем запускай игру и грузи ЛЮБОЙ сейв...")
+    patched_addrs = set()
     try:
         while True:
             pid = find_game_pid("XR_3DA.exe")
             if pid:
                 dump_test_player_proto(pid)
-                # Проверяем, записалось ли что-то в лог
-                with open(LOG_FILE, "r", encoding="utf-8") as f:
-                    if "[D2]" in f.read():
-                        log("[+] Дамп успешно снят! Можно закрывать.")
-                        break
-            time.sleep(0.1)
+            time.sleep(0.2)
     except KeyboardInterrupt:
         pass
+
 
