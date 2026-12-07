@@ -107,8 +107,18 @@ def dump_test_player_proto(pid):
                     idx = 0
                     while True:
                         p2 = r2.find(ptr_needle, idx)
-                        if p2 == -1:
-                            break
+                        # Внутри Шага 2 при нахождении p2 = r2.find(ptr_needle, idx):
+                        if p2 != -1:
+                            ptr_addr = a2 + p2
+                            # Читаем 1024 байта после указателя на строку
+                            dump_slice = r2[p2 : min(len(r2), p2 + 1024)]
+                            log(f"[PTR_REF] Found ref to {hex(s_obj)} @ {hex(ptr_addr)}")
+                            # Выводим кусками по 128 байт, чтобы увидеть таблицу констант, заголовок Proto и байткод
+                            for offset in range(0, min(len(dump_slice), 768), 128):
+                                hex_str = " ".join(f"{b:02X}" for b in dump_slice[offset:offset+128])
+                                log(f"  +{offset:03d}: {hex_str}")
+                            idx = p2 + 4
+
                         # Проверяем, есть ли в пределах +200 байт первая инструкция LuaJIT: 29 02 01 00
                         chunk = r2[p2:p2+250]
                         if b"\x29\x02\x01\x00" in chunk:
