@@ -1,4 +1,4 @@
-import os, sys, glob, re, time, ctypes
+    import os, sys, glob, re, time, ctypes
 from ctypes import wintypes
 import hashlib
 import ecdsa
@@ -71,45 +71,53 @@ def dump_test_player_proto(pid):
 
     mbi = MEMORY_BASIC_INFORMATION()
     addr = 0x00010000
-    needle = b"test_player context ="
-    str_obj = None
+    needle = b" test_player context =" # с пробелом в начале!
+    str_objs = []
 
+    # Шаг 1: находим все GCstr в памяти
     while addr < 0x7FFFFFFF:
         if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
             break
-        if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
+        if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04, 0x20, 0x40)):
             buf = ctypes.create_string_buffer(mbi.RegionSize)
             rd = ctypes.c_size_t(0)
             if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(rd)):
                 raw = buf.raw[:rd.value]
                 pos = raw.find(needle)
                 if pos != -1:
-                    # 1. Точное начало GCstr в LuaJIT 2.0 x86 (заголовок 16 байт)
-                    str_obj = addr + pos - 16
-                    log(f"[+] GCstr @ {hex(str_obj)}")
-                    break
+                    candidate = addr + pos - 16
+                    # В LuaJIT все GC-объекты выровнены по 8 или 16 байт (адрес заканчивается на 0 или 8)
+                    if candidate % 8 == 0:
+                        str_objs.append(candidate)
+                        log(f"[+] Valid GCstr @ {hex(candidate)}")
         addr += mbi.RegionSize
 
-    if str_obj:
-        ptr_needle = struct.pack("<I", str_obj)
+    # Шаг 2: ищем ссылку на выровненный GCstr в таблице констант GCproto
+    for s_obj in str_objs:
+        ptr_needle = struct.pack("<I", s_obj)
         a2 = 0x00010000
         while a2 < 0x7FFFFFFF:
             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
                 break
-            if mbi.State == 0x1000 and (mbi.Protect & 0x04 or mbi.Protect & 0x02 or mbi.Protect & 0x40):
+            if mbi.State == 0x1000 and (mbi.Protect in (0x02, 0x04, 0x20, 0x40)):
                 b2 = ctypes.create_string_buffer(mbi.RegionSize)
                 rd2 = ctypes.c_size_t(0)
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
                     r2 = b2.raw[:rd2.value]
-                    p2 = r2.find(ptr_needle)
-                    # ... при поиске ptr_needle:
-                    # Убираем ограничение > 0x30000000, так как куча LuaJIT находится в младших адресах!
-                    if p2 != -1:
-                        # Дампим от p2 до p2 + 300 байт (там будут константы, заголовок GCproto и первые инструкции)
-                        s = p2
-                        e = min(len(r2), p2 + 300)
-                        log(f"[PROTO_CANDIDATE] @ {hex(a2 + s)}: " + " ".join(f"{b:02X}" for b in r2[s:e]))
+                    idx = 0
+                    while True:
+                        p2 = r2.find(ptr_needle, idx)
+                        if p2 == -1:
+                            break
+                        # Проверяем, есть ли в пределах +200 байт первая инструкция LuaJIT: 29 02 01 00
+                        chunk = r2[p2:p2+250]
+                        if b"\x29\x02\x01\x00" in chunk:
+                            bc_off = chunk.find(b"\x29\x02\x01\x00")
+                            bc_addr = a2 + p2 + bc_off
+                            log(f"[FOUND_BYTECODE] GCproto start @ {hex(bc_addr)}! Bytes: " + " ".join(f"{b:02X}" for b in chunk[bc_off:bc_off+32]))
+                        idx = p2 + 4
             a2 += mbi.RegionSize
+
     k32.CloseHandle(h_proc)
 
 
