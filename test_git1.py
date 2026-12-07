@@ -92,9 +92,9 @@ def dump_test_player_proto(pid):
                         log(f"[+] Exact Lua 5.1 TString @ {hex(tstr_addr)}")
         addr += mbi.RegionSize
 
-    # Шаг 2: ищем в памяти 8-байтный TValue (указатель на TString + тег типа 0x00000004)
+    # Шаг 2: ищем 16-байтный TValue (MSVC Lua 5.1 x86): [ptr (4 байта)] [pad (4 байта)] [tt=4 (4 байта)] [pad (4 байта)]
     for ts in tstrings:
-        tval_needle = struct.pack("<II", ts, 4)
+        ptr_needle = struct.pack("<I", ts)
         a2 = 0x00010000
         while a2 < 0x7FFFFFFF:
             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
@@ -104,27 +104,32 @@ def dump_test_player_proto(pid):
                 rd2 = ctypes.c_size_t(0)
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
                     r2 = b2.raw[:rd2.value]
-                    p2 = r2.find(tval_needle)
-                    if p2 != -1:
-                        k_addr = a2 + p2
-                        log(f"[FOUND_K] TValue in Proto->k @ {hex(k_addr)}")
-                        # В Lua 5.1 массив инструкций (Proto->code) выделяется в куче сразу до или сразу после Proto->k!
-                        # Ищем первую инструкцию test_player: 83 00 00 00 (OP_LOADBOOL R(2), false) в радиусе +-4096 байт
-                        win_start = max(0, p2 - 4096)
-                        win_end = min(len(r2), p2 + 4096)
-                        window = r2[win_start:win_end]
-                        idx = 0
-                        while True:
-                            c_off = window.find(b"\x83\x00\x00\x00", idx)
-                            if c_off == -1:
-                                break
-                            # Проверяем, что следующая инструкция OP_GETGLOBAL в R(3): (op & 0x3F) == 5 и ((op >> 6) & 0xFF) == 3 -> байт 0 == 0xC5
-                            if c_off + 8 < len(window) and window[c_off + 4] == 0xC5:
-                                code_addr = a2 + win_start + c_off
-                                log(f"[FOUND_CODE] test_player bytecode @ {hex(code_addr)}!")
-                                log("  First 32 bytes: " + " ".join(f"{b:02X}" for b in window[c_off : c_off + 32]))
-                            idx = c_off + 4
+                    idx = 0
+                    while True:
+                        p2 = r2.find(ptr_needle, idx)
+                        if p2 == -1:
+                            break
+                        # Проверяем, что через 8 байт стоит тег типа LUA_TSTRING (04 00 00 00)
+                        if p2 + 12 <= len(r2) and r2[p2 + 8 : p2 + 12] == b"\x04\x00\x00\x00":
+                            k_addr = a2 + p2
+                            log(f"[FOUND_K_16B] TValue in Proto->k @ {hex(k_addr)}!")
+                            # Ищем начало байткода test_player (83 00 00 00 = OP_LOADBOOL R(2), false) в радиусе +-8192 байт
+                            win_start = max(0, p2 - 8192)
+                            win_end = min(len(r2), p2 + 8192)
+                            window = r2[win_start:win_end]
+                            c_idx = 0
+                            while True:
+                                c_off = window.find(b"\x83\x00\x00\x00", c_idx)
+                                if c_off == -1:
+                                    break
+                                if c_off + 8 < len(window) and window[c_off + 4] == 0xC5:
+                                    code_addr = a2 + win_start + c_off
+                                    log(f"[FOUND_CODE] test_player bytecode @ {hex(code_addr)}!")
+                                    log("  First 32 bytes: " + " ".join(f"{b:02X}" for b in window[c_off : c_off + 32]))
+                                c_idx = c_off + 4
+                        idx = p2 + 4
             a2 += mbi.RegionSize
+
 
 
     k32.CloseHandle(h_proc)
