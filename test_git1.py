@@ -85,11 +85,13 @@ def dump_test_player_proto(pid):
                 raw = buf.raw[:rd.value]
                 pos = raw.find(needle)
                 if pos != -1:
-                    candidate = addr + pos - 16
-                    # В LuaJIT все GC-объекты выровнены по 8 или 16 байт (адрес заканчивается на 0 или 8)
-                    if candidate % 8 == 0:
-                        str_objs.append(candidate)
-                        log(f"[+] Valid GCstr @ {hex(candidate)}")
+                    str_text_addr = addr + pos
+                    # Проверяем все стандартные размеры заголовков GCstr / TString в Lua 5.1 и LuaJIT (16, 20, 24 байта)
+                    for hdr_size in (16, 20, 24):
+                        candidate = str_text_addr - hdr_size
+                        if candidate % 4 == 0:
+                            str_objs.append(candidate)
+                            log(f"[+] Candidate GCstr (hdr={hdr_size}) @ {hex(candidate)}")
         addr += mbi.RegionSize
 
     # Шаг 2: ищем ссылку на выровненный GCstr в таблице констант GCproto
@@ -111,7 +113,8 @@ def dump_test_player_proto(pid):
                         if p2 != -1:
                             ptr_addr = a2 + p2
                             # Читаем 1024 байта после указателя на строку
-                            dump_slice = r2[p2 : min(len(r2), p2 + 1024)]
+                            #dump_slice = r2[p2 : min(len(r2), p2 + 1024)]
+                            dump_slice = r2[p2 : min(len(r2), p2 + 768)]
                             log(f"[PTR_REF] Found ref to {hex(s_obj)} @ {hex(ptr_addr)}")
                             # Выводим кусками по 128 байт, чтобы увидеть таблицу констант, заголовок Proto и байткод
                             for offset in range(0, min(len(dump_slice), 768), 128):
