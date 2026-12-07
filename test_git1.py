@@ -1,4 +1,4 @@
-    import os, sys, glob, re, time, ctypes
+import os, sys, glob, re, time, ctypes
 from ctypes import wintypes
 import hashlib
 import ecdsa
