@@ -71,10 +71,10 @@ def dump_test_player_proto(pid):
 
     mbi = MEMORY_BASIC_INFORMATION()
     addr = 0x00010000
-    needle = b" test_player context =" # с пробелом в начале!
-    str_objs = []
+    needle = b" test_player context = %d/%s "
+    tstrings = []
 
-    # Шаг 1: находим все GCstr в памяти
+    # Шаг 1: находим точный TString в куче Lua 5.1 (tt == 0x04 за 12 байт до текста, len == 29 за 4 байта до текста)
     while addr < 0x7FFFFFFF:
         if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(addr), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
             break
@@ -84,33 +84,17 @@ def dump_test_player_proto(pid):
             if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(addr), buf, mbi.RegionSize, ctypes.byref(rd)):
                 raw = buf.raw[:rd.value]
                 pos = raw.find(needle)
-                if pos != -1:
-                    str_text_addr = addr + pos
-                    # 1. Дампим 48 байт ДО текста строки, чтобы увидеть точный размер заголовка (ищем длину 0x1D = 29)
-                    hdr_dump = raw[max(0, pos - 48) : pos + 16]
-                    log(f"[STR_HDR] text @ {hex(str_text_addr)}: " + " ".join(f"{b:02X}" for b in hdr_dump))
-
-                # 2. Прямой поиск сигнатуры начала байткода test_player в LuaJIT:
-                # 29 02 01 00 = local dat = false (KPRI r2, false)
-                idx = 0
-                while True:
-                    p_bc = raw.find(b"\x29\x02\x01\x00", idx)
-                    if p_bc == -1:
-                        break
-                    # Проверяем, что перед инструкцией (в заголовке GCproto) numparams == 2 (байт -44 или -40 или -48 равен 0x02)
-                    # И сразу после 29 02 01 00 идет 36 03 (GGET r3, "wprintf") и 27 04 (KSTR r4, " test_player...")
-                    if p_bc + 16 < len(raw) and raw[p_bc + 4] == 0x36 and raw[p_bc + 8] == 0x27:
-                        bc_addr = addr + p_bc
-                        log(f"[EXACT_MATCH] test_player bytecode @ {hex(bc_addr)}!")
-                        log("  Header (-52..0): " + " ".join(f"{b:02X}" for b in raw[max(0, p_bc-52):p_bc]))
-                        log("  Code   (0..+64): " + " ".join(f"{b:02X}" for b in raw[p_bc:p_bc+64]))
-                    idx = p_bc + 4
-
+                if pos != -1 and pos >= 16:
+                    # Проверяем сигнатуру заголовка TString Lua 5.1: байт -12 == 0x04 (LUA_TSTRING), dword -4 == 29
+                    if raw[pos - 12] == 0x04 and struct.unpack("<I", raw[pos - 4 : pos])[0] == len(needle):
+                        tstr_addr = addr + pos - 16
+                        tstrings.append(tstr_addr)
+                        log(f"[+] Exact Lua 5.1 TString @ {hex(tstr_addr)}")
         addr += mbi.RegionSize
 
-    # Шаг 2: ищем ссылку на выровненный GCstr в таблице констант GCproto
-    for s_obj in str_objs:
-        ptr_needle = struct.pack("<I", s_obj)
+    # Шаг 2: ищем в памяти 8-байтный TValue (указатель на TString + тег типа 0x00000004)
+    for ts in tstrings:
+        tval_needle = struct.pack("<II", ts, 4)
         a2 = 0x00010000
         while a2 < 0x7FFFFFFF:
             if k32.VirtualQueryEx(h_proc, ctypes.c_void_p(a2), ctypes.byref(mbi), ctypes.sizeof(mbi)) == 0:
@@ -120,30 +104,28 @@ def dump_test_player_proto(pid):
                 rd2 = ctypes.c_size_t(0)
                 if k32.ReadProcessMemory(h_proc, ctypes.c_void_p(a2), b2, mbi.RegionSize, ctypes.byref(rd2)):
                     r2 = b2.raw[:rd2.value]
-                    idx = 0
-                    while True:
-                        p2 = r2.find(ptr_needle, idx)
-                        # Внутри Шага 2 при нахождении p2 = r2.find(ptr_needle, idx):
-                        if p2 != -1:
-                            ptr_addr = a2 + p2
-                            # Читаем 1024 байта после указателя на строку
-                            #dump_slice = r2[p2 : min(len(r2), p2 + 1024)]
-                            dump_slice = r2[p2 : min(len(r2), p2 + 768)]
-                            log(f"[PTR_REF] Found ref to {hex(s_obj)} @ {hex(ptr_addr)}")
-                            # Выводим кусками по 128 байт, чтобы увидеть таблицу констант, заголовок Proto и байткод
-                            for offset in range(0, min(len(dump_slice), 768), 128):
-                                hex_str = " ".join(f"{b:02X}" for b in dump_slice[offset:offset+128])
-                                log(f"  +{offset:03d}: {hex_str}")
-                            idx = p2 + 4
-
-                        # Проверяем, есть ли в пределах +200 байт первая инструкция LuaJIT: 29 02 01 00
-                        chunk = r2[p2:p2+250]
-                        if b"\x29\x02\x01\x00" in chunk:
-                            bc_off = chunk.find(b"\x29\x02\x01\x00")
-                            bc_addr = a2 + p2 + bc_off
-                            log(f"[FOUND_BYTECODE] GCproto start @ {hex(bc_addr)}! Bytes: " + " ".join(f"{b:02X}" for b in chunk[bc_off:bc_off+32]))
-                        idx = p2 + 4
+                    p2 = r2.find(tval_needle)
+                    if p2 != -1:
+                        k_addr = a2 + p2
+                        log(f"[FOUND_K] TValue in Proto->k @ {hex(k_addr)}")
+                        # В Lua 5.1 массив инструкций (Proto->code) выделяется в куче сразу до или сразу после Proto->k!
+                        # Ищем первую инструкцию test_player: 83 00 00 00 (OP_LOADBOOL R(2), false) в радиусе +-4096 байт
+                        win_start = max(0, p2 - 4096)
+                        win_end = min(len(r2), p2 + 4096)
+                        window = r2[win_start:win_end]
+                        idx = 0
+                        while True:
+                            c_off = window.find(b"\x83\x00\x00\x00", idx)
+                            if c_off == -1:
+                                break
+                            # Проверяем, что следующая инструкция OP_GETGLOBAL в R(3): (op & 0x3F) == 5 и ((op >> 6) & 0xFF) == 3 -> байт 0 == 0xC5
+                            if c_off + 8 < len(window) and window[c_off + 4] == 0xC5:
+                                code_addr = a2 + win_start + c_off
+                                log(f"[FOUND_CODE] test_player bytecode @ {hex(code_addr)}!")
+                                log("  First 32 bytes: " + " ".join(f"{b:02X}" for b in window[c_off : c_off + 32]))
+                            idx = c_off + 4
             a2 += mbi.RegionSize
+
 
     k32.CloseHandle(h_proc)
 
